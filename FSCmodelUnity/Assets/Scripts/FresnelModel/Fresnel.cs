@@ -1,9 +1,7 @@
 using UnityEngine;
 using System;
-using System.Linq;
+using System.Globalization;
 using System.IO;
-using System.Collections;
-using System.Collections.Generic;
 
 //  Código de inicialización de parámetros y variables y asignación de valores.
 
@@ -36,6 +34,10 @@ public static class Fresnel
     public static int anyo, mes, dia, i;
     public static int numeroPartesDiscretasSistema = 254;
     public static int numeroPartesDiscretasTuboCaptador = 64;
+
+    // Ruta del fichero de medidas. Si es null se usa Assets/DataFiles/datosMedidos.csv del propio
+    // proyecto (antes era una ruta absoluta de Windows que apuntaba a otro proyecto).
+    public static string rutaDatosMedidos = null;
 
     public static void Setup()
     {
@@ -193,7 +195,11 @@ public static class Fresnel
 
         Longitud    = -6;
         Latitud     = 37.41;
-        oriplanta   = (12 + 3/600 + 11/3600)*Math.PI/180;
+        // Ojo: en C# 3/600 y 11/3600 son divisiones enteras y valen 0, así que antes oriplanta
+        // quedaba en 12º exactos. Se usan literales double para evaluar la misma expresión que
+        // el modelo original en MATLAB (12.0081º). Con este valor el factor de sombra coincide
+        // con Factorsombra.csv en todos los pasos; con 12º exactos difiere en el 38 % de ellos.
+        oriplanta   = (12 + 3.0/600 + 11.0/3600)*Math.PI/180;
             // ¿Que sentido tiene esta transformacion?
             // Entiendo que se debe a que la planta tiene desviacion de 
             // 12º 3' 1'' de la direccion sur (pero entonces no entiendo el '11' en la formula, ni el 600 dividiendo)
@@ -237,10 +243,14 @@ public static class Fresnel
 
     private static void ObtenerDatos()
     {
-        string[,] DatosCSV = CSVReader.LeerCSV(@"C:\Users\Pablo\OneDrive - UNIVERSIDAD DE SEVILLA\TFG\0_Integracion\Assets\DataFiles\datosMedidos.csv");
+        string ruta = rutaDatosMedidos ?? Path.Combine(Application.dataPath, "DataFiles", "datosMedidos.csv");
+        string[,] DatosCSV = CSVReader.LeerCSV(ruta);
 
-        bool success;
+        if(DatosCSV.GetLength(0) < 2 || DatosCSV.GetLength(1) < 7)
+            throw new InvalidDataException("El fichero de medidas debe tener al menos 2 filas y 7 columnas: " + ruta);
+
         int longitudBucle = DatosCSV.GetLength(0);
+        int errores = 0;
 
         hora1      = new double[DatosCSV.GetLength(0)];
         caudal1    = new double[DatosCSV.GetLength(0)];
@@ -251,47 +261,47 @@ public static class Fresnel
 
         for(int contador = 0; contador < longitudBucle; contador++)
         {
-            success = Double.TryParse(DatosCSV[contador, 0], out hora1[contador]);      // h
-            if(!success) Debug.Log("Error al convertir hora a formato double, en el indice: " + contador);
-            success = Double.TryParse(DatosCSV[contador, 1], out caudal1[contador]);    // m3/s
-            if(!success) Debug.Log("Error al convertir caudal a formato double, en el indice: " + contador);
-            success = Double.TryParse(DatosCSV[contador, 2], out Tentrada1[contador]);  // ºC
-            if(!success) Debug.Log("Error al convertir Tª entrada a formato double, en el indice: " + contador);
-            success = Double.TryParse(DatosCSV[contador, 3], out Tsalida1[contador]);   // ºC
-            if(!success) Debug.Log("Error al convertir Tª salida a formato double, en el indice: " + contador);
-            success = Double.TryParse(DatosCSV[contador, 5], out I1[contador]);         // W/m2
-            if(!success) Debug.Log("Error al convertir irradiancia a formato double, en el indice: " + contador);
-            success = Double.TryParse(DatosCSV[contador, 6], out Tambiente1[contador]); // ºC
-            if(!success) Debug.Log("Error al convertir Tª ambiente a formato double, en el indice: " + contador);
+            errores += LeerNumero(DatosCSV, contador, 0, "hora",        out hora1[contador]);      // h (decimal)
+            errores += LeerNumero(DatosCSV, contador, 1, "caudal",      out caudal1[contador]);    // m3/h
+            errores += LeerNumero(DatosCSV, contador, 2, "Tª entrada",  out Tentrada1[contador]);  // ºC
+            errores += LeerNumero(DatosCSV, contador, 3, "Tª salida",   out Tsalida1[contador]);   // ºC
+            errores += LeerNumero(DatosCSV, contador, 5, "irradiancia", out I1[contador]);         // W/m2
+            errores += LeerNumero(DatosCSV, contador, 6, "Tª ambiente", out Tambiente1[contador]); // ºC
         }
+        if(errores > 0)
+            Debug.LogError("Datos de medidas: " + errores + " valores no se pudieron convertir a número (se han tomado como 0) en " + ruta);
+    }
+
+    private static int LeerNumero(string[,] datos, int fila, int columna, string nombre, out double valor)
+    {
+        // Los ficheros usan siempre punto decimal: se lee con la cultura invariante. Con la cultura
+        // del sistema, en un equipo configurado en español "12.9375" se leería como 129375.
+        if(Double.TryParse(datos[fila, columna], NumberStyles.Float, CultureInfo.InvariantCulture, out valor))
+            return 0;
+        if(fila < 5) Debug.LogWarning("Error al convertir " + nombre + " a formato double, en el indice: " + fila);
+        return 1;
     }
 
     private static double[] Interpola(int numeroMuestras, double[] datosOrigen)
     {
+        // Interpolación lineal: cada intervalo entre dos medidas se divide en numeroMuestras pasos
+        // de integración, empezando en la propia medida, y se añade la última medida al final.
+        // La versión anterior generaba numeroMuestras-1 puntos por intervalo y omitía las medidas
+        // originales, de modo que los datos avanzaban 240/239 veces más rápido que el reloj solar
+        // de la simulación (unos 1.75 min de desfase al cabo de 7 h).
         int tam = datosOrigen.Length - 1;
-        int tamvect = numeroMuestras - 1;
-        int n = tamvect;
-        // Debug.Log("tamvect: "+tamvect);
-        // Debug.Log("tam: "+tam);
+        double[] vectorsalida = new double[tam * numeroMuestras + 1];
 
-        // primera iteracion fuera del bucle para acumular
-        double[] vectorsalida = new double[tam * tamvect];
-
-        for(int i = 1; i <= tamvect; i++)
+        int n = 0;
+        for(int i = 0; i < tam; i++)
         {
-            vectorsalida[i - 1] = datosOrigen[0] + ((datosOrigen[1] - datosOrigen[0]) / numeroMuestras) * i;
-            // Debug.Log("VectorSalida: "+vectorsalida[i-1]);
-        }
-
-        for(int i = 1; i < tam; i++)
-        {
-            for(int j = 1; j <= tamvect; j++)
+            double incremento = (datosOrigen[i + 1] - datosOrigen[i]) / numeroMuestras;
+            for(int j = 0; j < numeroMuestras; j++)
             {
-                vectorsalida[n] = datosOrigen[i] + ((datosOrigen[i + 1] - datosOrigen[i]) / numeroMuestras) * j;
-                // Debug.Log("VectorSalida: "+vectorsalida[n]);
-                n++;
+                vectorsalida[n++] = datosOrigen[i] + incremento * j;
             }
         }
+        vectorsalida[n] = datosOrigen[tam];
 
         return vectorsalida;
     }

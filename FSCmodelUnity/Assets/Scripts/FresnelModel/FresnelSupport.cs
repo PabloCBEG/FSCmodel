@@ -165,8 +165,11 @@ public static class FresnelSupport
         alturasolar = Math.Asin(Math.Sin(declinacion)*Math.Sin((latitud*Math.PI)/180)
                     + Math.Cos(declinacion)*Math.Cos((latitud*Math.PI)/180)*Math.Cos(anghorario));
                 
-        azimut      = Math.Acos((Math.Sin(alturasolar)*Math.Sin((latitud*Math.PI)/180)
-                    - Math.Sin(declinacion))/(Math.Cos(alturasolar)*Math.Cos((latitud*Math.PI)/180)));
+        // El cociente puede salirse ligeramente de [-1, 1] por redondeo (p. ej. cerca del mediodía
+        // solar); sin acotarlo, Acos devuelve NaN y el NaN se propaga a todas las temperaturas.
+        double cosazimut = (Math.Sin(alturasolar)*Math.Sin((latitud*Math.PI)/180)
+                    - Math.Sin(declinacion))/(Math.Cos(alturasolar)*Math.Cos((latitud*Math.PI)/180));
+        azimut      = Math.Acos(Math.Max(-1.0, Math.Min(1.0, cosazimut)));
 
         // Cálculo del signo del azimut solar                     
         sinazimut = (Math.Cos(declinacion)*Math.Sin(anghorario))/(Math.Cos(alturasolar));
@@ -194,7 +197,9 @@ public static class FresnelSupport
 
         // Modelo 2D, cálculo del vector i2d solar
         // No usamos vectores, sino arrays
-        if(azimut > 0)
+        // azimut == 0 (sol exactamente en el meridiano) entra en la primera rama: antes no entraba
+        // en ninguna, i2d quedaba a cero y gamma = Atan(0/0) = NaN.
+        if(azimut >= 0)
         {
             i2d = new double[] {Math.Cos(alturasolar)*Math.Cos(azimut + oriplanta), Math.Sin(alturasolar)};
             i3d = new double[] {i2d[0], i2d[1], Math.Cos(alturasolar)*Math.Sin(azimut + oriplanta)};
@@ -212,9 +217,12 @@ public static class FresnelSupport
 
         modi2d = Math.Sqrt(Math.Pow(i2d[0], 2) + Math.Pow(i2d[1], 2));
         
+        // Normalización de i3d. El módulo se calcula una sola vez: antes se recalculaba dentro del
+        // bucle con componentes ya normalizadas (inocuo solo porque i3d ya es unitario).
+        double modi3d = Math.Sqrt(i3d[0]*i3d[0] + i3d[1]*i3d[1] + i3d[2]*i3d[2]);
         for(j = 0; j < i3d.Length; j++)
         {
-            i3d[j] = i3d[j]*(1/Math.Sqrt(Math.Pow(i3d[0], 2) + Math.Pow(i3d[1], 2) + Math.Pow(i3d[2], 2)));
+            i3d[j] = i3d[j]/modi3d;
         }
 
         gamma = Math.Atan(i2d[1]/i2d[0]);
@@ -444,20 +452,24 @@ public static class FresnelSupport
         for(j = 0; j < numeroFilasEspejos; j++)
         {
             aux = new double[] {ene[0, j], ene[1, j], ene[2, j]};
-            C[0, j]    = (double)CrossProduct3D(i3d, aux).GetValue(0);
-            C[1, j]    = (double)CrossProduct3D(i3d, aux).GetValue(1);
-            C[2, j]    = (double)CrossProduct3D(i3d, aux).GetValue(2);
+            double[] producto = CrossProduct3D(i3d, aux);   // Una sola vez por fila (antes, tres)
+            C[0, j]    = producto[0];
+            C[1, j]    = producto[1];
+            C[2, j]    = producto[2];
             ff[j]   = Math.Pow((C[0, j]/Math.Cos(inclinacion[j])), 2); // Explicar por que C[0]
             partesombra[j] = ZR - Math.Sqrt((Math.Pow(XE[j], 2) + Math.Pow(Ytubo, 2))*ff[j]/(1 - ff[j]));
         }
         fulit = partesombra.Average();
         
         // Comprobamos si hay sombra efectivamente o no.
+        // Antes eran dos 'if' independientes y el 'else' final pertenecía solo al segundo: con
+        // ZR == 0 (tarde, azimut <= 0) la sombra calculada se sobrescribía con 0 y el extremo del
+        // tubo en sombra no se tenía en cuenta por la tarde.
         if(ZR == 0)
         {
             tubosombra = Math.Abs(fulit/longitudPlanta);
         }
-        if(ZR == longitudPlanta)
+        else if(ZR == longitudPlanta)
         {
             tubosombra = (longitudPlanta - fulit)/longitudPlanta;
         }
@@ -498,6 +510,30 @@ public static class FresnelSupport
         return result;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    //  Modelo térmico
+    // ---------------------------------------------------------------------------------------------
+
+    // Límites de los tramos del lazo (índices de los trozos discretos):
+    //   [0, 64)    tubo absorbedor dentro del captador (recibe radiación)
+    //   [64, 135)  tubería metálica al aire fuera del captador (su metal se actualiza)
+    //   [135, 254) resto del circuito: el metal se mantiene a su temperatura inicial
+    //   Pérdidas: [64, 165) tubería al aire; [165, 254) resto del circuito.
+    const int FinTramoMetalTuberia = 135;
+    const int FinTramoPerdidasTuberia = 165;
+
+    // Buffers de trabajo reutilizados entre llamadas. CalculoTemperatura se llama en cada
+    // FixedUpdate: reservar memoria nueva en cada paso generaba ~39 kB de basura por paso.
+    static double[] bufHl = new double[0], bufPf = new double[0], bufCf = new double[0],
+                    bufHt = new double[0], bufTfSinCorregir = new double[0];
+
+    static void AseguraBuffers(int n)
+    {
+        if(bufHl.Length == n) return;
+        bufHl = new double[n]; bufPf = new double[n]; bufCf = new double[n];
+        bufHt = new double[n]; bufTfSinCorregir = new double[n];
+    }
+
     public static double[,] CalculoTemperatura( double[] TactualMetal_CalcTemp,
                                                 double[] TactualFluido_CalcTemp,
                                                 double Tambiente_CalcTemp,
@@ -506,274 +542,180 @@ public static class FresnelSupport
                                                 double Caudal_CalcTemp,
                                                 double Eficienciamedia_CalcTemp,
                                                 double Porcentajetubo)
-    // CalculoTemperatura recibe los parametros del sistema para cada instante de simulacion
-    // Los dos primeros tienen un valor para cada discretizacion del tubo. Los demas, son escalares:
-    // los suponemos constantes en toda la longitud del sistema.
+    // Versión original de la API: devuelve una matriz nueva [2, n] con el metal en la fila 0 y
+    // el fluido en la fila 1, sin modificar las entradas. Se mantiene por compatibilidad; la
+    // simulación usa CalculoTemperaturaEnSitio, que trabaja sobre los propios vectores.
     {
-        // I en realidad es un array con valor para cada muestra.
-        double Af, Af2, Am, Am2, G, L, L2, pm, Cm, tint_CalcTemp, q;
-        double[] incx, Hl_local, pf_local, Cf_local, Ht_local, TfluidoSinCorregir;
-        int n;
-        double[] Tfluido_CalcTemp, Tmetal_CalcTemp, TactualPerdidas, vectorradiacion;
-        double[,] aux2;
-        double[,] TemperaturasCalcTemp;
-
-        // Debug.Log("Temperatura fluido 33: "+TactualFluido_CalcTemp[33]);
-
-        Af  = Fresnel.Af;  Af2  = Fresnel.Af2;  Am  = Fresnel.Am;  Am2 = Fresnel.Am2;
-        G   = Fresnel.G;   L    = Fresnel.L;    L2  = Fresnel.L2;
-        pm  = Fresnel.pm;  Cm   = Fresnel.Cm;
-        tint_CalcTemp = Fresnel.tint;
-
-        incx = new double[TactualFluido_CalcTemp.Length];
-        for(n = 0; n < TactualFluido_CalcTemp.Length; n++)
+        int n = TactualFluido_CalcTemp.Length;
+        double[] Tm = (double[])TactualMetal_CalcTemp.Clone();
+        double[] Tf = (double[])TactualFluido_CalcTemp.Clone();
+        CalculoTemperaturaEnSitio(Tm, Tf, Tambiente_CalcTemp, I_CalcTemp, Factorsombra_CalcTemp,
+                           Caudal_CalcTemp, Eficienciamedia_CalcTemp, Porcentajetubo);
+        double[,] resultado = new double[2, n];
+        for(int i = 0; i < n; i++)
         {
-            if(n < 64) incx[n] = 1;
-            else incx[n] = 0.9;
+            resultado[0, i] = Tm[i];
+            resultado[1, i] = Tf[i];
         }
+        return resultado;
+    }
 
-        // Características del fluido  y coeficientes de pérdidas y transmisión de 
-        // calor correspondientes a cada trozo de metal y fluido
+    public static void CalculoTemperaturaEnSitio(   double[] Tmetal,
+                                                    double[] Tfluido,
+                                                    double Tambiente,
+                                                    double I,
+                                                    double Factorsombra,
+                                                    double Caudal,
+                                                    double Eficienciamedia,
+                                                    double Porcentajetubo)
+    // Avanza un paso de integración (Fresnel.tint) actualizando Tmetal y Tfluido en el sitio.
+    // Los dos vectores tienen un valor por trozo discreto del lazo; el resto de parámetros se
+    // suponen constantes en toda la longitud del sistema.
+    // Todos los términos de la derecha se evalúan con las temperaturas del instante anterior
+    // (esquema explícito), igual que en la versión que devolvía una matriz nueva.
+    {
+        int N = Tfluido.Length;
+        int nCaptador = Fresnel.numeroPartesDiscretasTuboCaptador;
+        if(Tmetal.Length != N)
+            throw new ArgumentException("Tmetal y Tfluido deben tener la misma longitud");
+        if(N < FinTramoPerdidasTuberia)
+            throw new ArgumentException("El lazo debe tener al menos " + FinTramoPerdidasTuberia + " trozos");
 
-        TactualPerdidas = new double[TactualFluido_CalcTemp.Length];
-        for(n = 0; n < 64; n++)
+        double Af = Fresnel.Af, Af2 = Fresnel.Af2, Am = Fresnel.Am, Am2 = Fresnel.Am2;
+        double G = Fresnel.G, L = Fresnel.L, L2 = Fresnel.L2;
+        double tint = Fresnel.tint;
+
+        AseguraBuffers(N);
+        double[] Hl = bufHl, pf = bufPf, Cf = bufCf, Ht = bufHt, TfSinCorregir = bufTfSinCorregir;
+
+        // Coeficientes de pérdidas: en el captador dependen de la temperatura del metal y en
+        // el resto del lazo de la del fluido.
+        CalculoPerdidasMetal(Tmetal, Tfluido, nCaptador, Tambiente, Hl);
+
+        // Ajuste de caudal heredado del modelo original: con caudal < 0.5 m3/h las propiedades
+        // se calculan con 10 veces el caudal y el transporte usa 0.35 m3/h.
+        double caudalPropiedades = Caudal;
+        if(Caudal < 0.5)
         {
-            TactualPerdidas[n] = TactualMetal_CalcTemp[n];
+            caudalPropiedades = Caudal*10;
+            Caudal = 0.35;
         }
-        for(n = 64; n < TactualFluido_CalcTemp.Length; n++)
+        CalculoCaracteristicasDelFluido(Tfluido, caudalPropiedades, pf, Cf, Ht);
+
+        // se pasa el caudal de m3/h a m3/s dividiendo por 3600
+        double q = Caudal / 3600;
+
+        // Radiación efectiva: solo llega a las partes activas (el captador).
+        double radiacionCaptador = I*G*Eficienciamedia*Factorsombra*Porcentajetubo;
+        double kMetal  = tint/(Fresnel.pm*Fresnel.Cm*Am);
+        double kMetal2 = tint/(Fresnel.pm*Fresnel.Cm*Am2);
+
+        // Pasos 1 y 2 (metal y fluido sin transporte). Ambos usan solo el trozo n del instante
+        // anterior, así que se pueden escribir en el sitio una vez calculados los dos.
+        for(int n = 0; n < nCaptador; n++)
         {
-            TactualPerdidas[n] = TactualFluido_CalcTemp[n];
+            double tm = Tmetal[n], tf = Tfluido[n];
+            TfSinCorregir[n] = tf + ((L*Ht[n]*tint)/(Af*pf[n]*Cf[n]))*(tm - tf);
+            Tmetal[n] = tm + kMetal*(radiacionCaptador - Hl[n]*G*(tm - Tambiente) - L*Ht[n]*(tm - tf));
         }
-
-        Hl_local = CalculoPerdidasMetal(TactualPerdidas, Tambiente_CalcTemp);
-
-        aux2 = CalculoCaracteristicasDelFluido(TactualFluido_CalcTemp, Caudal_CalcTemp);
-        pf_local = new double[aux2.GetLength(1)];
-        Cf_local = new double[aux2.GetLength(1)];
-        Ht_local = new double[aux2.GetLength(1)];
-        for(n = 0; n < aux2.GetLength(1); n++) // Quiero como limite del bucle el numero de columnas
-        {   // Ojo que aqui los datos se organizan por filas, y no por columnas (como es el caso del fichero Datos.csv)
-            pf_local[n] = aux2[0, n];
-            Cf_local[n] = aux2[1, n];
-            Ht_local[n] = aux2[2, n];
-        }
-
-        // Ajuste de caudal // Explicar por que
-        if(Caudal_CalcTemp < 0.5)
+        for(int n = nCaptador; n < N; n++)
         {
-            aux2 = CalculoCaracteristicasDelFluido(TactualFluido_CalcTemp, Caudal_CalcTemp*10);
-            Caudal_CalcTemp = 0.35;
-            pf_local = new double[aux2.GetLength(1)];
-            Cf_local = new double[aux2.GetLength(1)];
-            Ht_local = new double[aux2.GetLength(1)];
-            for(n = 0; n < aux2.GetLength(1); n++) // Quiero como limite del bucle el numero de columnas
-            {   // Ojo que aqui los datos se organizan por filas, y no por columnas (como es el caso del fichero Datos.csv)
-                pf_local[n] = aux2[0, n];
-                Cf_local[n] = aux2[1, n];
-                Ht_local[n] = aux2[2, n];
-            }
+            double tm = Tmetal[n], tf = Tfluido[n];
+            TfSinCorregir[n] = tf - L2*Hl[n]*(tf - Tambiente)*tint/(Af2*pf[n]*Cf[n]);
+            if(n < FinTramoMetalTuberia)
+                Tmetal[n] = tm + kMetal2*(0 - Hl[n]*Math.PI*0.16*(tm - Tambiente)*0.1
+                                          - L2*0.01*Ht[n]*(tm - tf));
+            // n >= FinTramoMetalTuberia: el metal no se actualiza.
         }
-        // se pasa el caudal de m3/h a m3/s  dividiendo por 3600
-        q = Caudal_CalcTemp / 3600;
 
-        // Cálculo de la radiación efectiva, que llega a cada trozo del campo. Solo
-        // llega radiación a las partes activas. Las partes pasivas tienen un
-        // coeficiente de pérdidas mucho menor y la radiación incidente es nula
-
-        Tfluido_CalcTemp        = new double[TactualFluido_CalcTemp.Length];
-        Tfluido_CalcTemp[0]     = TactualFluido_CalcTemp[0];
-        TemperaturasCalcTemp    = new double[2, TactualFluido_CalcTemp.Length];
-        Tmetal_CalcTemp         = new double[TactualMetal_CalcTemp.Length];
-        TfluidoSinCorregir      = new double[TactualFluido_CalcTemp.Length];
-
-        vectorradiacion = new double[135];
-        for(n = 0; n < 64; n++)
+        // Paso 3: corrección con la energía transportada por el caudal (esquema upwind).
+        // El primer trozo no tiene vecino aguas arriba: el llamador impone la temperatura de entrada.
+        // incx es 1 en el captador y 0.9 fuera; se evalúa en n-1, como en el modelo original.
+        Tfluido[0] = TfSinCorregir[0];
+        double cCaptador = (q*tint)/Af;
+        for(int n = 1; n < nCaptador; n++)
+            Tfluido[n] = TfSinCorregir[n] - cCaptador*(TfSinCorregir[n] - TfSinCorregir[n-1]);
+        for(int n = nCaptador; n < N; n++)
         {
-            vectorradiacion[n] = I_CalcTemp*G*Eficienciamedia_CalcTemp*Factorsombra_CalcTemp*Porcentajetubo;
+            double incx = (n - 1 < nCaptador) ? 1 : 0.9;
+            Tfluido[n] = TfSinCorregir[n] - (q*tint)/(Af2*incx)*(TfSinCorregir[n] - TfSinCorregir[n-1]);
         }
-        for(n = 64; n < 135; n++)
-        {
-            vectorradiacion[n] = 0;
-        }
-
-        // Paso1: Cálculo de la temperatura del metal
-        for(n = 0; n < 64; n++)
-        {
-            Tmetal_CalcTemp[n] = TactualMetal_CalcTemp[n] + (tint_CalcTemp/(pm*Cm*Am))
-                                *(vectorradiacion[n] - Hl_local[n]*G*(TactualMetal_CalcTemp[n] - Tambiente_CalcTemp)
-                                - L*Ht_local[n]*(TactualMetal_CalcTemp[n] - TactualFluido_CalcTemp[n]));
-            TemperaturasCalcTemp[0, n] = Tmetal_CalcTemp[n];
-        }
-
-        // Paso2: Cálculo de la temperatura del fluido en estado estacionario (q=0)
-        for(n = 0; n < 64; n++)
-        {
-            TfluidoSinCorregir[n] = TactualFluido_CalcTemp[n]
-                                    + ((L*Ht_local[n]*tint_CalcTemp)/(Af*pf_local[n]*Cf_local[n]))
-                                    *(TactualMetal_CalcTemp[n] - TactualFluido_CalcTemp[n]);
-        }
-        TemperaturasCalcTemp[1, 0] = TfluidoSinCorregir[0];
-        
-        // Paso3: Corrección de la temperatura del fluido con la energía por transporte de caudal
-        for(n = 1; n < 64; n++) // Explicar por que aqui el indice de inicio es 1 y no 0;
-        {
-            Tfluido_CalcTemp[n] = TfluidoSinCorregir[n] - (q*tint_CalcTemp)/(Af*incx[n-1])
-                                    *(TfluidoSinCorregir[n] - TfluidoSinCorregir[n-1]);
-            // Debug.Log("Tfluido captador: "+Tfluido_CalcTemp[n]);
-            TemperaturasCalcTemp[1, n] = Tfluido_CalcTemp[n];
-        }
-        
-
-        // Tubería
-
-        // Debug.Log("Tamano vector radiacion: "+vectorradiacion.Length);
-
-        for(n = 64; n < 135; n++)
-        {
-            // Distinguimos las divisiones del captador de la de la tubería al aire, de la del intercambiador...
-            Tmetal_CalcTemp[n] = TactualMetal_CalcTemp[n] + (tint_CalcTemp/(pm*Cm*Am2))
-                                *(vectorradiacion[n] - Hl_local[n]*Math.PI*0.16*(TactualMetal_CalcTemp[n] - Tambiente_CalcTemp)*0.1
-                                - L2*0.01*Ht_local[n]*(TactualMetal_CalcTemp[n] - TactualFluido_CalcTemp[n]));
-            TemperaturasCalcTemp[0, n] = Tmetal_CalcTemp[n];
-        }
-        for(n = 135; n < 254; n++)
-        {
-            Tmetal_CalcTemp[n] = TactualMetal_CalcTemp[n];
-            TemperaturasCalcTemp[0, n] = Tmetal_CalcTemp[n];
-        }
-
-        // Paso2: Cálculo de la temperatura del fluido en estado estacionario (q=0)
-        for(n = 64; n < 254; n++)
-        {
-            TfluidoSinCorregir[n] = TactualFluido_CalcTemp[n] - L2*Hl_local[n]*(TactualFluido_CalcTemp[n] - Tambiente_CalcTemp)
-                                    *tint_CalcTemp/(Af2*pf_local[n]*Cf_local[n]);
-        }
-
-        // Paso3: Corrección de la temperatura del fluido con la energía por transporte de caudal
-        for(n = 64; n < 254; n++)
-        {
-            Tfluido_CalcTemp[n] = TfluidoSinCorregir[n] - (q*tint_CalcTemp)/(Af2*incx[n-1])
-                                    *(TfluidoSinCorregir[n] - TfluidoSinCorregir[n-1]);
-            TemperaturasCalcTemp[1, n] = Tfluido_CalcTemp[n];
-        }
-
-        return TemperaturasCalcTemp;
     }
 
     public static double[,] CalculoCaracteristicasDelFluido(double[] Taceite, double Caudal1)
     {
-        // Cálculo de las características físicas y termodinámicas del fluido, así *
-        // como el coeficiente de calor por convección metal-fluido de cada trozo  *
-        // en que se ha dividido el lazo de colectores.                            *
-        // 
-        // El cálculo se hace mediante ecuaciones ajustadas por mínimos cuadrados  *
-        // con datos del fabricante.
-        //                                                                         *
-        // Entradas a la función:                                                  *
-        //    - Temperatura del fluido [ºC]
-        //    - caudal                 [m3/s]
-        //                                                                         *
-        // Salidas de la función:                                                  *
-        //       - densidad pf [kg/m3]                                             *
-        //       - Calor específico Cf [J/(kgºC)] 
-        //       - Conductividad térmica Kf [W/(mºC)]
-        //       - viscosidad mu [mPa*sec]
-        //       - número de Prandtl Hv [adimensional]
-        //       - Coeficiente de transmisión de calor por convección 
-        //         metal-fluido Ht [W/(m2ºC)]
-
-        //Caudal es un escalar, pero para cada muestra en cada momento, tiene un valor
-        //(Tiene sentido, porque el caudal es constante a lo largo de la tuberia)
-        //[ReadOnly] public double Caudal1;
-        int tamanyoT;
-        int l;
-        double[] T, pf, Cf, Hv, Ht;
-        double[,] resultado;
-
-        //*** Por ahora tomamos la primera muestra de Caudal para los calculos;
-        //*** mas adelante desarrollaremos para iterar todo.
-        // Taceite = GetComponent<CalcTemp>().TactualFluido_CalcTemp;
-        // Caudal1 = GetComponent<CalcTemp>().Caudal_CalcTemp;
-        T = Taceite; // Cuidado porque en C# los arrays no se si se copian de un golpe o tengo que ir componente a componente
-        tamanyoT = T.Length;
-
-        // Debug.Log("Longitud de TemperaturaFluido en CalcTemp:"+tamanyoT);
-        pf = new double[tamanyoT];
-        Cf = new double[tamanyoT];
-        Hv = new double[tamanyoT];
-        Ht = new double[tamanyoT];
-        resultado = new double[3, tamanyoT];
-
-        // Aplicación de las ecuaciones
-        for(l = 0; l < tamanyoT; l++)
+        // Versión original de la API: devuelve una matriz [3, n] con pf, Cf y Ht por filas.
+        int n = Taceite.Length;
+        double[] pf = new double[n], Cf = new double[n], Ht = new double[n];
+        CalculoCaracteristicasDelFluido(Taceite, Caudal1, pf, Cf, Ht);
+        double[,] resultado = new double[3, n];
+        for(int l = 0; l < n; l++)
         {
-            pf[l] = - 0.002549807548*Math.Pow(T[l], 2)
-                    - 0.202618731192*T[l]
-                    + 1003.917572929273;
-            Cf[l] = 0.000000516739*Math.Pow(T[l], 4)
-                    - 0.000156862606*Math.Pow(T[l], 3)
-                    + 0.027679455287*Math.Pow(T[l], 2)
-                    - 1.626420964922*T[l]
-                    + 4207.403959277281; 
-            Hv[l] = 0.000000001338864e5*Math.Pow(T[l], 4)
-                    - 0.000000778905228e5*Math.Pow(T[l], 3)
-                    + 0.000187251179615e5*Math.Pow(T[l], 2)
-                    - 0.025731157369768e5*T[l]
-                    + 4.108383857418933e5;
-            Ht[l] = Hv[l]*Math.Pow((Caudal1/3600), 0.8);
-
             resultado[0, l] = pf[l];
             resultado[1, l] = Cf[l];
             resultado[2, l] = Ht[l];
         }
-
         return resultado;
+    }
+
+    public static void CalculoCaracteristicasDelFluido(double[] T, double Caudal1, double[] pf, double[] Cf, double[] Ht)
+    {
+        // Cálculo de las características físicas y termodinámicas del fluido, así
+        // como el coeficiente de calor por convección metal-fluido de cada trozo
+        // en que se ha dividido el lazo de colectores.
+        //
+        // El cálculo se hace mediante ecuaciones ajustadas por mínimos cuadrados
+        // con datos del fabricante (polinomios evaluados por Horner).
+        //
+        // Entradas:
+        //    - Temperatura del fluido [ºC]
+        //    - caudal                 [m3/h]
+        // Salidas (vectores proporcionados por el llamador):
+        //    - densidad pf [kg/m3]
+        //    - Calor específico Cf [J/(kgºC)]
+        //    - Coeficiente de transmisión de calor por convección metal-fluido Ht [W/(m2ºC)]
+        //      Ht = Hv(T)*(caudal/3600)^0.8, donde Hv agrupa el resto de dependencias de T.
+
+        // El factor de caudal es el mismo para todos los trozos: se calcula una sola vez.
+        double factorCaudal = Math.Pow(Caudal1/3600, 0.8);
+
+        for(int l = 0; l < T.Length; l++)
+        {
+            double t = T[l];
+            pf[l] = (- 0.002549807548*t - 0.202618731192)*t + 1003.917572929273;
+            Cf[l] = (((0.000000516739*t - 0.000156862606)*t + 0.027679455287)*t - 1.626420964922)*t
+                    + 4207.403959277281;
+            double Hv = (((0.000000001338864e5*t - 0.000000778905228e5)*t + 0.000187251179615e5)*t
+                        - 0.025731157369768e5)*t + 4.108383857418933e5;
+            Ht[l] = Hv*factorCaudal;
+        }
     }
 
     public static double[] CalculoPerdidasMetal(double[] T, double Tambiente)
     {
-        // Cálculo del coeficiente de pérdidas metal-ambiente por m2 de superficie m
-        // para cada trozo de tubo.
-        //                                                                         *
-        //  Entradas a la función:                                                 *
-        //       - Temperatura metal [ºC]                                          *
-        //       - Temperatura ambiente ºC]                                        *
-        //                                                                         *
-        // Salidas de la función:                                                  *
-        //       - Coeficiente de pérdidas metal-ambiente [W/(m2ºC)]]              *
-        //       - Pérdidas totales en todo el lazo       [KW]                     *
-
-        double Sup; // Superficie metalica susceptible de perder energia en forma de calor
-        int tamanyoT_PerdidasMetal, m;
-        double[] Hl;
-
-        //Tambiente = GetComponent<CalcTemp>().Tambiente_CalcTemp;
-        //tamanyoT_PerdidasMetal = GetComponent<CalcTemp>().TactualPerdidas.Length;
-        //T = GetComponent<CalcTemp>().TactualPerdidas;
-        tamanyoT_PerdidasMetal = T.Length;
-        Hl = new double[tamanyoT_PerdidasMetal];
-
-        Sup = 64*11*0.5;
-
-        // Calculamos por metro cuadrado de espejo para perdidas de tubo             
-        for(m = 0; m < tamanyoT_PerdidasMetal; m++)
-        {
-            Hl[m] = (0.45659247191149893/Sup)*(T[m] - Tambiente) - 1.062045206593238/Sup;
-        }
-
-        // Metros 0-64 de la tuberia se corresponden al captador;
-        // Metros 65 en adelante, al resto de la tuberia, intercambiador de calor...
-        for(m = 64; m <= 164; m++)
-        {
-            Hl[m] = 0.0140251565842975*(T[m] - Tambiente)*0.09 + 7.328725247698581*0.09;
-        }
-        for(m = 165; m<tamanyoT_PerdidasMetal; m++)
-        {
-            Hl[m] = 0*(T[m] - Tambiente) + 0.290223*5;
-        }
-
+        // Versión original de la API: T contiene, para cada trozo, la temperatura que determina
+        // sus pérdidas (metal en el captador, fluido en el resto).
+        double[] Hl = new double[T.Length];
+        CalculoPerdidasMetal(T, T, Fresnel.numeroPartesDiscretasTuboCaptador, Tambiente, Hl);
         return Hl;
     }
 
-    
+    static void CalculoPerdidasMetal(double[] Tmetal, double[] Tfluido, int nCaptador, double Tambiente, double[] Hl)
+    {
+        // Cálculo del coeficiente de pérdidas metal-ambiente para cada trozo de tubo.
+        //  - Captador [0, nCaptador): por m2 de espejo, función de la temperatura del metal.
+        //  - Tubería al aire [nCaptador, 165): función de la temperatura del fluido.
+        //  - Resto del circuito [165, n): constante.
+        //  Salida: coeficiente de pérdidas metal-ambiente [W/(m2ºC)]
+
+        const double Sup = 64*11*0.5;   // Superficie de espejo de referencia [m2]
+        int N = Tmetal.Length;
+
+        for(int m = 0; m < nCaptador; m++)
+            Hl[m] = (0.45659247191149893/Sup)*(Tmetal[m] - Tambiente) - 1.062045206593238/Sup;
+        for(int m = nCaptador; m < FinTramoPerdidasTuberia; m++)
+            Hl[m] = 0.0140251565842975*(Tfluido[m] - Tambiente)*0.09 + 7.328725247698581*0.09;
+        for(int m = FinTramoPerdidasTuberia; m < N; m++)
+            Hl[m] = 0.290223*5;
+    }
 }

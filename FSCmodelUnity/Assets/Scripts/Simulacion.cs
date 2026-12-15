@@ -1,27 +1,30 @@
 using System;
+using System.Globalization;
 using System.IO;
-using System.Collections;
-using System.Collections.Generic;
 using UnityEngine;
-using UnityEditor;
-// using CsvHelper;
-// using CsvHelper.Configuration.Attributes;
-// using Plotly.NET.CSharp;
-
-// #r "nuget: Plotly.NET, 4.2.0";
 
 public class Simulacion : MonoBehaviour
 {
-    double[,] TemperaturasSimulacion;
-    double[] TemperaturaFluidoSimulacion, TemperaturaMetalSimulacion;
-    double[]        TemperaturaSalidaFluido, TemperaturaTuberia, TemperaturaEntradaFluido,
-                    CaudalSalida, IrradianciaSalida;
-    double   IrradianciaSimulacion, PorcentajeTuboSimulacion, TiempoSolarSimulacion, FactorSombraSimulacion,
-                    TemperaturaAmbienteSimulacion, qSimulacion, EficienciaMediaSimulacion,
-                    minutoSimulacion, horaSimulacion, RepeticionesSubcicloSimulacion;//, CaudalSimulacion;
-    int j, i, n, k, Ntotal, contador10;
+    // Nombre del fichero donde se guarda, en cada paso, la temperatura del fluido a la salida del
+    // captador. En el editor se escribe en Assets/Scripts, como hasta ahora; en una
+    // build, en Application.persistentDataPath. Una ruta absoluta se usa tal cual.
+    [SerializeField]
+    [Tooltip("Fichero de salida con la temperatura del fluido a la salida del captador en cada paso")]
+    string outputFileName = "Prueba1.txt";
 
-    string filePath = @"C:\Users\Pablo\OneDrive - UNIVERSIDAD DE SEVILLA\TFG\FSCmodel\FSCmodelUnity\Assets\Scripts\Prueba1.txt";
+
+    // Temperatura de salida del captador a partir de la cual se desenfoca (Porcentajetubo = 0).
+    const double TemperaturaMaximaSalida = 180;
+
+    double[] TemperaturaFluidoSimulacion, TemperaturaMetalSimulacion;
+    double   IrradianciaSimulacion, PorcentajeTuboSimulacion, TiempoSolarSimulacion, FactorSombraSimulacion,
+             TemperaturaAmbienteSimulacion, qSimulacion, EficienciaMediaSimulacion,
+             minutoSimulacion, horaSimulacion;
+    int j, Ntotal, tactualizacion, indiceSalidaCaptador;
+    double incrementoMinutos;
+    bool terminada;
+
+    StreamWriter salida;
 
     void Awake()
     {
@@ -33,39 +36,87 @@ public class Simulacion : MonoBehaviour
         // resultados son aceptables sin llevar a cabo esta corrección sugerida.
         Time.fixedDeltaTime = 0.025f;
 
-        
-        // Se pone en marcha el sistema:
-        Fresnel.Setup();
+        try
+        {
+            // Se pone en marcha el sistema:
+            Fresnel.Setup();
+        }
+        catch(Exception e)
+        {
+            Debug.LogError("No se pudo inicializar el modelo Fresnel: " + e.Message);
+            terminada = true;
+            enabled = false;
+            return;
+        }
 
+        // Los vectores de estado son los de Fresnel: se actualizan en el sitio en cada paso.
         TemperaturaFluidoSimulacion = Fresnel.Tf;
         TemperaturaMetalSimulacion  = Fresnel.Tm;
 
-        // A hora y minuto de la simulación se le dan los valores del primer elemento de las muestras,
+        // A hora y minuto de la simulación se les dan los valores del primer elemento de las muestras,
         // porque a partir del primer paso, el mismo bucle de simulación las calculará.
-        minutoSimulacion            = Fresnel.minuto1[0];
+        // hora1 está en horas decimales: se separa la parte entera para no contar los minutos dos
+        // veces al calcular la hora solar (hora + minuto/60).
         // Atencion al espíritu o la intención de la declaración en el modelo original: no es lo que estamos
         // haciendo: (original:) x = find(abs(hora-horacomienzo)==min(abs(hora-horacomienzo))); hora = hora(x);
-        horaSimulacion              = Fresnel.hora1[0];
+        horaSimulacion              = Math.Floor(Fresnel.hora1[Fresnel.k1]);
+        minutoSimulacion            = Fresnel.minuto1[Fresnel.k1];
 
         EficienciaMediaSimulacion = Fresnel.Eficienciamedia;
-        j = 0;
-        k = Fresnel.k1; // k es un parámetro que determinamos en SetUp, por si quisiéramos empezar en una muestra determinada.
+        // k1 es un parámetro que determinamos en SetUp, por si quisiéramos empezar en una muestra determinada.
+        j = Fresnel.k1;
+
+        // Salida del captador: último trozo del tubo absorbedor. Es el Tf(64) del modelo de MATLAB
+        // (índices desde 1); antes se usaba Tf[64], que en C# es el primer trozo de tubería.
+        indiceSalidaCaptador = Fresnel.numeroPartesDiscretasTuboCaptador - 1;
 
         Ntotal = (int)Fresnel.Ntotal;
-        
+        tactualizacion = (int)Fresnel.tactualizacion;
+        // Minutos que avanza el reloj solar entre dos actualizaciones de las eficiencias.
+        incrementoMinutos = tactualizacion * Fresnel.tint / 60;
 
-        TemperaturaSalidaFluido     = new double[Ntotal];
-        TemperaturaTuberia          = new double[Ntotal];
-        TemperaturaEntradaFluido    = new double[Ntotal];
-        CaudalSalida                = new double[Ntotal];
-        IrradianciaSalida           = new double[Ntotal];
+        AbrirSalida();
+    }
 
-        contador10 = 1;
-        
+    void AbrirSalida()
+    {
+        string ruta = outputFileName;
+        if(!Path.IsPathRooted(ruta))
+        {
+#if UNITY_EDITOR
+            ruta = Path.Combine(Application.dataPath, "Scripts", ruta);
+#else
+            ruta = Path.Combine(Application.persistentDataPath, ruta);
+#endif
+        }
+        try
+        {
+            // Se abre una sola vez y se sobrescribe en cada ejecución. Antes se abría y cerraba el
+            // fichero en cada paso (File.AppendAllText) y los resultados de varias ejecuciones se
+            // acumulaban en el mismo fichero.
+            salida = new StreamWriter(ruta, false);
+            Debug.Log("Resultados en: " + ruta);
+        }
+        catch(Exception e)
+        {
+            Debug.LogError("No se pudo abrir el fichero de salida '" + ruta + "': " + e.Message);
+            salida = null;
+        }
     }
 
     void FixedUpdate()
     {
+        if(terminada) return;
+
+        if(j >= Ntotal)
+        {
+            // Los vectores de datos tienen Ntotal muestras (índices 0..Ntotal-1). Antes se
+            // comprobaba j > Ntotal, se leía la muestra Ntotal y se lanzaba IndexOutOfRangeException
+            // en cada paso sin llegar a detener la simulación.
+            Terminar();
+            return;
+        }
+
         TemperaturaFluidoSimulacion[0]  = Fresnel.Tentrada1[j]; //  Inicializamos el primer valor (la temperatura de entrada del fluido)
         IrradianciaSimulacion           = Fresnel.I1[j];        //  Es constante para todo el sistema
         TemperaturaAmbienteSimulacion   = Fresnel.Tambiente1[j];//  Es constante para todo el sistema
@@ -73,47 +124,66 @@ public class Simulacion : MonoBehaviour
 
         PorcentajeTuboSimulacion = 1;
         // Si la temperatura de salida es mayor que 180ºC
-        if(TemperaturaFluidoSimulacion[Fresnel.numeroPartesDiscretasTuboCaptador] > (double)180) PorcentajeTuboSimulacion = 0;
+        if(TemperaturaFluidoSimulacion[indiceSalidaCaptador] > TemperaturaMaximaSalida) PorcentajeTuboSimulacion = 0;
 
         if(qSimulacion < 0) qSimulacion = 0;
 
-        if(j % Fresnel.tactualizacion == 0)
+        if(j % tactualizacion == 0)
         {
-            minutoSimulacion = minutoSimulacion + (double)10 / (double)60;
-            if(minutoSimulacion >= (double)60)
-            {
-                horaSimulacion++;
-                if(horaSimulacion == 24) horaSimulacion = 0;
-                minutoSimulacion -= (double)60;
-            }
-
+            // Primero se evalúan las eficiencias a la hora actual y después se avanza el reloj,
+            // como en el modelo de MATLAB. Antes se avanzaba antes de calcular, así que el factor
+            // de sombra iba 10 s adelantado (con este orden coincide con Factorsombra.csv).
             TiempoSolarSimulacion = FresnelSupport.CalculoHoraSolar(horaSimulacion, minutoSimulacion, Fresnel.mes1, Fresnel.angulodiario1);
 
             FactorSombraSimulacion = FresnelSupport.eficienciaGeoYSombras(Fresnel.angulodiario1, TiempoSolarSimulacion);
+
+            minutoSimulacion += incrementoMinutos;
+            if(minutoSimulacion >= 60)
+            {
+                horaSimulacion++;
+                if(horaSimulacion >= 24) horaSimulacion -= 24;
+                minutoSimulacion -= 60;
+            }
         }
 
-        TemperaturasSimulacion = FresnelSupport.CalculoTemperatura( TemperaturaMetalSimulacion,
-                                                                    TemperaturaFluidoSimulacion,
-                                                                    TemperaturaAmbienteSimulacion,
-                                                                    IrradianciaSimulacion,
-                                                                    FactorSombraSimulacion,
-                                                                    qSimulacion,
-                                                                    EficienciaMediaSimulacion,
-                                                                    PorcentajeTuboSimulacion);
-
-        for(int indice = 0; indice < TemperaturasSimulacion.Length/2; indice++)
-        {
-            // El vector conjunto tiene longitud 2xlongitud de uno de los vectores de temperaturas
-            TemperaturaMetalSimulacion[indice] = TemperaturasSimulacion[0, indice];
-            TemperaturaFluidoSimulacion[indice] = TemperaturasSimulacion[1, indice];
-        }
+        FresnelSupport.CalculoTemperaturaEnSitio(   TemperaturaMetalSimulacion,
+                                                    TemperaturaFluidoSimulacion,
+                                                    TemperaturaAmbienteSimulacion,
+                                                    IrradianciaSimulacion,
+                                                    FactorSombraSimulacion,
+                                                    qSimulacion,
+                                                    EficienciaMediaSimulacion,
+                                                    PorcentajeTuboSimulacion);
 
         // Store data for later plotting
-        // In each iteration, append the value to the file
-        File.AppendAllText(filePath, TemperaturaFluidoSimulacion[64].ToString() + Environment.NewLine);
+        if(salida != null)
+            salida.WriteLine(TemperaturaFluidoSimulacion[indiceSalidaCaptador].ToString("R", CultureInfo.InvariantCulture));
 
         j++;
+    }
 
-        if(j > Ntotal) UnityEditor.EditorApplication.isPlaying = false;
+    void Terminar()
+    {
+        terminada = true;
+        CerrarSalida();
+        Debug.Log("Simulacion terminada tras " + j + " pasos");
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
+    }
+
+    void CerrarSalida()
+    {
+        if(salida == null) return;
+        salida.Dispose();
+        salida = null;
+    }
+
+    // Si se detiene la simulación antes de terminar, el fichero se cierra igualmente.
+    void OnDestroy()
+    {
+        CerrarSalida();
     }
 }
