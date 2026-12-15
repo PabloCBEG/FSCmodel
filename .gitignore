@@ -49,3 +49,7 @@ crashlytics-build.properties
 
 # Matlab figures
 *.fig
+# Prueba de regresión sin Unity (fuera de Assets)
+!Tests/**/*.csproj
+Tests/**/bin/
+Tests/**/obj/

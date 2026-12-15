@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Prueba de regresión sin Unity: compila los scripts del modelo con unos sustitutos mínimos
+       de UnityEngine y compara la simulación con las trazas de referencia del modelo de MATLAB
+       (Assets/DataFiles). Uso: dotnet run -c Release -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>UNITY_EDITOR</DefineConstants>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="UnityStubs.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="../../FSCmodelUnity/Assets/Scripts/CSVReader.cs" />
+    <Compile Include="../../FSCmodelUnity/Assets/Scripts/Simulacion.cs" />
+    <Compile Include="../../FSCmodelUnity/Assets/Scripts/FresnelModel/Fresnel.cs" />
+    <Compile Include="../../FSCmodelUnity/Assets/Scripts/FresnelModel/FresnelSupport.cs" />
+  </ItemGroup>
+</Project>

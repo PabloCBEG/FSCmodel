@@ -1,50 +1,44 @@
 using UnityEngine;
-using System;
-using System.Linq;
 using System.IO;
-using System.Collections;
-using System.Collections.Generic;
 
 public static class CSVReader
 {
     public static string[,] LeerCSV(string filePath)
     {
-        int i = 0, j;       // Contadores para recorrer el array donde vamos a almacenar los valores.
-        string[] values;    // Valores de las cadenas de cada línea del archivo .csv.
-        string[,] valor;    // Array 2D de strings que contiene los valores del .csv organizados en matriz.
-        
-        int numberOfLines = File.ReadLines(filePath).Count();       //  Primero calculamos el número de líneas del archivo. En el caso
-                                                                    // de nuestro proyecto, eso equivale al número de muestras reales.
-        var firstLine = File.ReadLines(filePath).FirstOrDefault();  //  Ahora identificamos la primera línea.
-        var numberOfColumns = firstLine.Split(',').Length;          // Con el objetivo de calcular el número de columnas que tiene el
-                                                                    // archivo. Es decir, el número de variables medidas, en
-                                                                    // nuestro caso.
-        valor = new string[numberOfLines, numberOfColumns];         //  Inicializamos las dimensiones de nuestra variable "valor".
+        // Devuelve los valores del .csv organizados en una matriz [líneas, columnas] de strings.
+        // El número de columnas es el de la primera línea; las celdas que falten en una línea
+        // más corta quedan a null y las que sobren en una más larga se descartan con un aviso.
 
-        if (File.Exists(filePath))
+        if (!File.Exists(filePath))
         {
-            using (StreamReader reader = new StreamReader(filePath))
-            {
-                while (!reader.EndOfStream)             //  Mientras queden datos por leer:
-                {
-                    string line = reader.ReadLine();    //  Leemos la línea en curso,
-                    values = line.Split(',');           // separamos los valores que contiene según las comas (importante que estén puestas),
-                    j = 0;                              // reseteamos j a 0 antes de entrar en el bucle de asignación.
-                    foreach (string value in values)    //  Como hemos separado los valores por las comas, ahora tenemos tantos strings
-                    {                                   // como columnas tenga el archivo.
-                        valor[i, j] = value;            //  Así que, cogemos cada string y lo asignamos a una posición del array 2D.
-                        j++;
-                    }
-                    i++;
-                }
-            }
+            //  Si no existe el archivo cuyo path nos han pasado, sacamos error por pantalla y
+            // lanzamos la excepción: sin datos no se puede seguir.
+            Debug.LogError("File not found: " + filePath);
+            throw new FileNotFoundException("File not found: " + filePath, filePath);
         }
-        else
+
+        // Se lee el fichero una sola vez (antes se recorría tres veces: contar líneas,
+        // leer la primera y leer los datos).
+        string[] lineas = File.ReadAllLines(filePath);
+
+        // Se ignoran las líneas vacías del final (p. ej. un salto de línea final duplicado).
+        int numberOfLines = lineas.Length;
+        while (numberOfLines > 0 && lineas[numberOfLines - 1].Trim().Length == 0) numberOfLines--;
+        if (numberOfLines == 0) return new string[0, 0];
+
+        int numberOfColumns = lineas[0].Split(',').Length;
+        string[,] valor = new string[numberOfLines, numberOfColumns];
+
+        for (int i = 0; i < numberOfLines; i++)
         {
-            Debug.LogError("File not found: " + filePath);  //  Si no existe el archivo cuyo path nos han pasado, sacamos error por pantalla.
+            string[] values = lineas[i].Split(',');     // Separamos los valores según las comas
+            if (values.Length > numberOfColumns)
+                Debug.LogWarning("La línea " + (i + 1) + " de " + filePath + " tiene más columnas que la primera; se ignoran las sobrantes");
+            int columnas = values.Length < numberOfColumns ? values.Length : numberOfColumns;
+            for (int j = 0; j < columnas; j++)
+                valor[i, j] = values[j];
         }
 
         return valor;
     }
 }
-
