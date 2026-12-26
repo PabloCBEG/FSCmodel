@@ -215,6 +215,13 @@ public static class FresnelSupport
             i3d = new double[] {i2d[0], i2d[1], Math.Cos(alturasolar)*Math.Sin(Math.Abs(azimut) - oriplanta)};
         }
 
+        // Sol al norte del eje longitudinal (i2d[0] < 0; en verano, a primera y última hora). Las fórmulas
+        // que siguen solo valen con el sol al sur: gamma = Atan(...) saldría negativo, las filas 1 a 6 se
+        // orientarían mal y aparecerían sombras inexistentes. El campo de espejos es simétrico respecto
+        // al tubo, así que el factor de sombra es el mismo que con el sol reflejado al otro lado.
+        // El modelo original no lo tenía en cuenta: con opticaLegacy se reproduce su resultado.
+        if(!Fresnel.opticaLegacy) i2d[0] = Math.Abs(i2d[0]);
+
         modi2d = Math.Sqrt(Math.Pow(i2d[0], 2) + Math.Pow(i2d[1], 2));
         
         // Normalización de i3d. El módulo se calcula una sola vez: antes se recalculaba dentro del

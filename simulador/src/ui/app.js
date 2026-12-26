@@ -12,7 +12,7 @@ const SIM = '#257de0', MED = '#f47230', ENT = '#00a383', BASE = '#8d999f';
 const HORA = 360;                                  // fotogramas por hora (uno cada 10 s)
 
 const medidas = leerMedidas(csv);
-let dia = null, original = null, k = 1.5 * HORA, andando = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+let dia = null, base = null, k = 1.5 * HORA, andando = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 let rangoDia = [0, 1], tanda = 0, ultimo = 0;
 
 let escena;
@@ -41,7 +41,7 @@ const tramo = n => n < N_CAPTADOR ? 'captador' : n < FIN_PERDIDAS ? 'tubería al
 function leerAjustes() {
   const [anyo, mes, d] = ($('aFecha').value || '2009-06-29').split('-').map(Number), limpieza = +$('aLimpieza').value;
   return { anyo, mes, dia: d, factorIrradiancia: +$('aIrr').value, factorCaudal: +$('aCaudal').value,
-    deltaEntrada: +$('aEntrada').value, ensuciamiento1: limpieza, ensuciamiento2: limpieza, corregirGamma: $('aGamma').checked };
+    deltaEntrada: +$('aEntrada').value, ensuciamiento1: limpieza, ensuciamiento2: limpieza, opticaLegacy: $('aLegacy').checked };
 }
 const POR_DEFECTO = JSON.stringify(leerAjustesIniciales());
 function leerAjustesIniciales() { $('ajustes').reset(); return leerAjustes(); }
@@ -55,9 +55,9 @@ async function simular() {
   });
   if (!r || yo !== tanda) return;
   $('carga').textContent = '';
-  r.esOriginal = JSON.stringify(ajustes) === POR_DEFECTO;
+  r.esBase = JSON.stringify(ajustes) === POR_DEFECTO;
   dia = r;
-  if (r.esOriginal) original = r;
+  if (r.esBase) base = r;
   let a = Infinity, b = -Infinity;
   for (const v of r.Tf) { if (v < a) a = v; if (v > b) b = v; }
   rangoDia = [a, b];
@@ -75,9 +75,9 @@ function escribirAjustes() {
 function resumir() {
   const media = v => v.reduce((a, b) => a + b, 0) / v.length;
   let t = `Error frente a la salida medida: ${num(dia.rmse, 2)} ºC (RMSE).`;
-  if (!dia.esOriginal && original) {
-    const d = media(dia.salida) - media(original.salida), q = media(dia.util) - media(original.util);
-    t = `Frente al modelo original: salida media ${d >= 0 ? '+' : ''}${num(d)} ºC y potencia útil media ${q >= 0 ? '+' : ''}${num(q)} kW. ${t}`;
+  if (!dia.esBase && base) {
+    const d = media(dia.salida) - media(base.salida), q = media(dia.util) - media(base.util);
+    t = `Frente al caso base: salida media ${d >= 0 ? '+' : ''}${num(d)} ºC y potencia útil media ${q >= 0 ? '+' : ''}${num(q)} kW. ${t}`;
   }
   if (dia.fraccionEnfocada < 1) t += ` Desenfocado el ${num((1 - dia.fraccionEnfocada) * 100)} % del día por superar 180 ºC a la salida.`;
   $('resultado').textContent = t;
@@ -93,10 +93,10 @@ function claves(caja, series) {
 }
 
 function curvaDia() {
-  const v = $('selCurva').value, d = dia, comparar = !d.esOriginal && original;
-  const previa = (c, nombre = 'Modelo original') => comparar ? [{ nombre, color: BASE, y: original[c], discontinua: true, ancho: 1.5 }] : [];
+  const v = $('selCurva').value, d = dia, comparar = !d.esBase && base;
+  const previa = (c, nombre = 'Caso base') => comparar ? [{ nombre, color: BASE, y: base[c], discontinua: true, ancho: 1.5 }] : [];
   const [series, unidad, decimales, minimo] = {
-    temperaturas: [[{ nombre: 'Salida medida', color: MED, y: d.medida, ancho: 3.5 }, ...previa('salida', 'Salida, modelo original'),
+    temperaturas: [[{ nombre: 'Salida medida', color: MED, y: d.medida, ancho: 3.5 }, ...previa('salida', 'Salida, caso base'),
       { nombre: 'Salida simulada', color: SIM, y: d.salida }, { nombre: 'Entrada', color: ENT, y: d.entrada }], 'ºC', 1],
     irradiancia: [[...previa('irradiancia'), { nombre: 'Irradiancia', color: SIM, y: d.irradiancia }], 'W/m²', 0, 0],
     factor: [[...previa('factor'), { nombre: 'Factor óptico', color: SIM, y: d.factor }], '', 3, 0],
@@ -105,7 +105,7 @@ function curvaDia() {
       { nombre: 'Pérdidas', color: ENT, y: d.perdidas }], 'kW', 1, 0],
   }[v];
   const bandas = [];
-  for (let i = 0; i < d.n; i++) if (d.optica[i].solAlNorte) {
+  for (let i = 0; i < d.n; i++) if (d.p.opticaLegacy && d.optica[i].solAlNorte) {
     const b = bandas.at(-1); if (b && b.x1 === i) b.x1++; else bandas.push({ x0: i, x1: i + 1, color: '#fbe9ec', texto: 'Sol al norte del eje' });
   }
   claves($('claves'), series);
@@ -131,7 +131,7 @@ function pintar() {
     const T = $('selMagnitud').value === 'Tm' ? Tm.subarray(0, FIN_METAL) : Tf;
     min = Math.min(...T); max = Math.max(...T);
   } else if ($('selMagnitud').value === 'Tm') max += 8;
-  vista3d = { optica: o, Tf, Tm, min, max, irradiancia: en('irradiancia'), enfoque };
+  vista3d = { optica: o, Tf, Tm, min, max, irradiancia: en('irradiancia'), enfoque, legacy: dia.p.opticaLegacy };
   escena.actualizar(vista3d);
   $('escMin').textContent = `${num(min)} ºC`; $('escMax').textContent = `${num(max)} ºC`;
   $('nPerdidos').textContent = escena.recuento.perdidos ? `${escena.recuento.perdidos} de ${escena.recuento.perdidos + escena.recuento.reflejados}` : 'ninguno';
@@ -143,10 +143,8 @@ function pintar() {
   estado.textContent = enfoque === 1 ? 'Enfocado' : enfoque === 0 ? 'Desenfocado' : `Enfocado el ${Math.round(enfoque * 100)} %`;
   estado.classList.toggle('fuera', enfoque < 1);
   const g = $('avisoGamma');
-  g.hidden = !o.solAlNorte;
-  if (o.solAlNorte) g.textContent = dia.p.corregirGamma
-    ? 'El sol está al norte del eje del captador. Con la corrección activada, todas las filas apuntan al receptor.'
-    : 'El sol está al norte del eje del captador. En este tramo el modelo original orienta mal las filas 1 a 6 y calcula un factor óptico demasiado bajo.';
+  g.hidden = !(o.solAlNorte && dia.p.opticaLegacy);
+  g.textContent = 'Óptica original: con el sol al norte del eje del captador orienta mal las filas 1 a 6 y calcula un factor óptico demasiado bajo.';
 
   $('cSalida').textContent = `${num(en('salida'))} ºC`; $('cMedida').textContent = `${num(en('medida'))} ºC`;
   $('cEntrada').textContent = `${num(en('entrada'))} ºC`; $('cCaudal').textContent = `${num(en('caudal'), 2)} m³/h`;

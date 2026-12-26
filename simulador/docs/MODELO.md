@@ -16,10 +16,10 @@ derechas, y por eso la escena invierte z.
 
 ## Validación
 
-`npm test` aplica los mismos criterios que `Tests/ModelRegression`: factor de sombra igual al de MATLAB con
+`npm test` aplica los mismos criterios que `Tests/ModelRegression`. Con la óptica legacy, factor de sombra igual al de MATLAB con
 4 decimales, y temperaturas de salida del fluido y del metal dentro de 0,01 y 0,05 ºC RMSE. También cierra
 el balance de energía del día dentro del 1 %. Al crearlo se comparó además la temperatura de salida con la
-versión en C# en los 100 561 pasos: diferencia máxima de 6·10⁻¹⁴ ºC.
+versión en C# en los 100 561 pasos, con la óptica corregida y con la legacy: diferencia máxima de 6·10⁻¹⁴ ºC.
 
 ## Qué es ilustrativo
 
@@ -36,19 +36,24 @@ El modelo reparte por igual en todo el tubo la pérdida del extremo sin iluminar
 
 El eje transversal del captador está girado 12º respecto al sur. En verano, a primera hora, el sol queda al
 norte del eje longitudinal. Entonces `gamma = Atan(i2d[1]/i2d[0])` da un ángulo negativo en lugar de uno
-mayor de 90º. Como consecuencia, el modelo original:
+mayor de 90º. Como consecuencia, el modelo original de MATLAB:
 
 - orienta mal las filas 1 a 6;
 - calcula sombras entre filas que no existen;
 - da un factor óptico de 0,45 a 0,68, que salta a 0,95 cuando el sol cruza el eje.
 
-En los datos del 29/06/2009 ocurre desde las 11:00 hasta las 11:53. Es un error heredado del modelo de
-MATLAB (`Factorsombra.csv` lo contiene), no de la traducción a C#. El visualizador lo reproduce y lo avisa.
-La casilla «Corregir la orientación…» usa `atan2`; con ella el error frente a la salida medida es:
+En los datos del 29/06/2009 ocurre desde las 11:00 hasta las 11:53. `Factorsombra.csv` contiene el error.
 
-| RMSE | Original | Corregido |
+**Corrección.** El campo de espejos es simétrico respecto al tubo. Con el sol al norte se resuelve el caso
+simétrico, con el sol reflejado al otro lado. El factor pasa a ir de 0,93 a 0,95, sin salto. Con el sol al sur
+el resultado no cambia. Está aplicada en C# (`CalculoVectorPosicion2DEspejos`) y en el visualizador.
+
+**Legacy.** El cálculo original se conserva para comparar con MATLAB: `Fresnel.opticaLegacy` en C# (casilla
+`Optica Legacy` del componente `Simulacion`) y la casilla «Óptica original (legacy)» en el visualizador.
+
+| RMSE frente a la salida medida | Legacy | Corregida |
 |---|---|---|
-| Hasta que el sol cruza el eje | 1,28 ºC | 0,77 ºC |
-| Día completo | 0,71 ºC | 0,61 ºC |
+| Hasta que el sol cruza el eje | 1,28 ºC | 0,80 ºC |
+| Día completo | 0,71 ºC | 0,62 ºC |
 
-El sesgo de ese tramo pasa de −1,25 a +0,68 ºC: la corrección mejora el ajuste, pero no lo hace perfecto.
+El sesgo de ese tramo pasa de −1,25 a +0,71 ºC: la corrección mejora el ajuste, pero no lo hace perfecto.

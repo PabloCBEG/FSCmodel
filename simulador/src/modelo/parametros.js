@@ -31,9 +31,9 @@ export function crearParametros(cambios = {}) {
     pm: 8027, Cm: 500,                  // acero 1.4404
     ensuciamiento1: 0.8, ensuciamiento2: 0.8,
     tMaxSalida: 180,                    // por encima se desenfoca (Simulacion.cs)
-    // Modificadores del visualizador. Con estos valores se reproduce el modelo original.
+    // Modificadores del visualizador. Con estos valores se reproduce la simulación de Unity.
     factorIrradiancia: 1, factorCaudal: 1, deltaEntrada: 0,
-    corregirGamma: false,               // ver docs/MODELO.md, "Sol al norte del eje"
+    opticaLegacy: false,                // óptica original de MATLAB; ver docs/MODELO.md, "Sol al norte del eje"
     ...cambios,
   };
   const area = d => Math.PI * d * d / 4;

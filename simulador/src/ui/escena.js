@@ -276,6 +276,7 @@ export class Escena {
     const activo = this.rayos !== 'ninguno' && o.altura > 0 && irradiancia > 0;
     const todos = this.rayos === 'todos', grosor = todos ? 0.014 : 0.024;
     const largo = longitud / espejosPorFila;
+    const estadoLegacy = this.estado.legacy;
     let tapados = 0;
     const sol = new THREE.Vector3(o.sol[0], o.sol[1], -o.sol[2]);
     for (let f = 0; activo && f < XE.length; f++) {
@@ -287,8 +288,8 @@ export class Escena {
         const a = new THREE.Vector3(XE[f], BASE, MEDIO - (k + 0.5) * largo);
         const arriba = a.clone().addScaledVector(sol, 9 / Math.max(0.25, sol.y));
         mallas[0].setMatrixAt(n[0]++, matrizBarra(a, arriba, grosor));
-        // Centro del espejo en sombra de la fila vecina (el dato no es fiable con el sol al norte del eje)
-        if (!o.solAlNorte && Math.abs(o.sombra[f]) > semiancho) { tapados++; continue; }
+        // Centro del espejo en sombra de la fila vecina (el dato no es fiable en legacy con el sol al norte del eje)
+        if (!(o.solAlNorte && estadoLegacy) && Math.abs(o.sombra[f]) > semiancho) { tapados++; continue; }
         const t = r.y > 0.05 ? alturaTubo / r.y : 7;
         const b = a.clone().addScaledVector(r, t);
         const capta = r.y > 0.05 && Math.abs(b.x) < ACERTAR && Math.abs(b.z) <= MEDIO && enfoque > 0;

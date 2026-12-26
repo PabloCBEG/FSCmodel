@@ -13,6 +13,9 @@ It is driven by measured plant data, and the scene animates the sun and the mirr
   and interpolation of the measurements to the integration step.
 - `Scripts/FresnelModel/FresnelSupport.cs`: solar time and position, geometric efficiency and shading,
   fluid properties, heat losses and the explicit metal/fluid temperature update.
+- `Fresnel.opticaLegacy` (inspector field of `Simulacion`, off by default): uses the optics of the original
+  MATLAB model, which mis-aims mirror rows 1 to 6 and invents shading while the sun is north of the
+  collector axis. Kept to compare against the MATLAB traces.
 - `Scripts/SolarMovement/`: sun and mirror animation (the component is disabled in the scene).
 - `Scripts/Debugger.cs`: earlier debugging harness, fully commented out.
 - `Assets/DataFiles/Factorsombra.csv`, `TactualFluido.csv`, `TactualMetal.csv`, `Porcentajetubo.csv`:
@@ -33,7 +36,8 @@ See [simulador/README.md](simulador/README.md) (in Spanish).
 ## Regression test (no Unity needed)
 
 `Tests/ModelRegression` compiles the model scripts against minimal Unity stubs and runs the full
-simulation with the .NET 8 SDK. It checks the result against the MATLAB reference traces, and checks
+simulation with the .NET 8 SDK. It checks the legacy optics against the MATLAB reference traces and the corrected optics against the measured
+outlet, and checks
 that the run stops cleanly, contains no NaN and does not depend on the system's regional settings:
 
 ```

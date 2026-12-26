@@ -24,7 +24,7 @@ npm run sync-datos         # si cambia datosMedidos.csv
 - **Vistas**: General, Sección (mirando a lo largo del tubo), Receptor, Planta y Tubería. Con el ratón se gira, desplaza y acerca.
 - **Rayos**: en naranja los que llegan al receptor y en magenta los que no. Un clic en un espejo deja solo los de su fila.
 - **Color**: temperatura del fluido o del metal. La escala se ajusta al instante o al día completo.
-- **¿Y si…?**: cambia irradiancia, caudal, temperatura de entrada, limpieza o fecha. Se vuelve a simular el día y se compara con el modelo original.
+- **¿Y si…?**: cambia irradiancia, caudal, temperatura de entrada, limpieza o fecha. Se vuelve a simular el día y se compara con el caso base. La casilla «Óptica original (legacy)» usa el cálculo de MATLAB sin corregir.
 
 ## Estructura
 

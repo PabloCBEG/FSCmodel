@@ -4,7 +4,7 @@
 // (hacia el este). El azimut se mide desde el sur y es positivo hacia el este (mañana).
 import { GEOMETRIA } from './parametros.js';
 
-const { cos, sin, acos, asin, atan, atan2, sqrt, abs, max, min, PI } = Math;
+const { cos, sin, acos, asin, atan, sqrt, abs, max, min, PI } = Math;
 const RAD = PI / 180;
 
 export function diaJuliano(anyo, mes, dia) {
@@ -49,9 +49,11 @@ export function calcularOptica(ts, ang, p) {
   // Vector al sol con su signo real. El modelo original usa |z|, que basta para sus cálculos.
   const sol = [cos(altura) * cos(azimut + ori), sin(altura), cos(altura) * sin(azimut + ori)];
   const mod2d = sqrt(sol[0] ** 2 + sol[1] ** 2);
-  // Con el sol al norte del eje (x < 0), atan devuelve un ángulo negativo en vez de uno > 90º.
+  // Las fórmulas solo valen con el sol al sur del eje (x >= 0). Al norte se resuelve el caso simétrico,
+  // con el sol reflejado al otro lado, y al final se invierten las filas. La óptica legacy no lo hace.
   const solAlNorte = altura > 0 && sol[0] < 0;
-  let gamma = p.corregirGamma ? atan2(sol[1], sol[0]) : atan(sol[1] / sol[0]);
+  const simetrico = sol[0] < 0 && !p.opticaLegacy, solX = simetrico ? -sol[0] : sol[0];
+  let gamma = atan(sol[1] / solX);
   if (altura <= 0) gamma = 0;
 
   // Inclinación de cada fila (0 = horizontal, positiva hacia +x)
@@ -59,10 +61,10 @@ export function calcularOptica(ts, ang, p) {
   for (let j = 0; j < nf; j++) {
     const r = sqrt(XE[j] ** 2 + Y ** 2), rx = -XE[j] / r, ry = Y / r;
     const beta = atan(ry / abs(rx));
-    const theta = acos(max(-1, min(1, (rx * sol[0] + ry * sol[1]) / mod2d))) / 2;
+    const theta = acos(max(-1, min(1, (rx * solX + ry * sol[1]) / mod2d))) / 2;
     if (j < 5) inclinacion[j] = PI / 2 - beta + (gamma >= beta ? -theta : theta);
-    else if (j === 5) inclinacion[j] = p.corregirGamma ? (PI / 2 - gamma) / 2 : theta;
-    else inclinacion[j] = p.corregirGamma ? (beta - gamma) / 2 : beta + theta - PI / 2;
+    else if (j === 5) inclinacion[j] = theta;
+    else inclinacion[j] = beta + theta - PI / 2;
   }
 
   // Anchura de cada fila en sombra de su vecina [m]
@@ -93,6 +95,10 @@ export function calcularOptica(ts, ang, p) {
   let factor = tuboIluminado * coseno * sinSombra;
   if (factor < 0 || altura < 0) factor = 0;
   if (factor > 1) factor = 1;
+  if (simetrico) {
+    inclinacion.reverse().forEach((v, j) => { inclinacion[j] = -v; });
+    sombra.reverse(); cosenos.reverse();
+  }
   return { ts, altura, azimut, sol, gamma, solAlNorte, inclinacion, sombra, sinSombra, cosenos, coseno,
     desplazamiento, tuboIluminado, factor };
 }

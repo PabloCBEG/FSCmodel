@@ -17,10 +17,10 @@ test('la copia de datosMedidos.csv está al día', () => {
   assert.deepEqual(medidas, leerMedidas(datos('datosMedidos.csv').replace(/^\uFEFF/, '')));
 });
 
-test('factor de sombra y temperaturas iguales a las trazas de MATLAB', () => {
+test('factor de sombra y temperaturas de la óptica legacy iguales a las trazas de MATLAB', () => {
   const fs_ = columna('Factorsombra.csv'), tf = columna('TactualFluido.csv').slice(1);
   const tm = columna('TactualMetal.csv').slice(N_SISTEMA);
-  const s = new Simulacion(medidas);
+  const s = new Simulacion(medidas, crearParametros({ opticaLegacy: true }));
   let distintos = 0;
   const err = { tf: [0, 0], tm: [0, 0] };
   const anotar = (e, d) => { e[0] += d * d; e[1] = Math.max(e[1], Math.abs(d)); };
@@ -40,7 +40,7 @@ test('el día completo termina, sin NaN y cerca de las medidas de la planta', as
   const r = await simularDia(medidas, crearParametros());
   assert.equal(r.n, Math.ceil(100561 / 40));
   for (const v of [r.Tf, r.Tm, r.absorbida, r.util]) assert.ok(v.every(Number.isFinite));
-  assert.ok(r.rmse < 0.75, `RMSE ${r.rmse}`);
+  assert.ok(r.rmse < 0.65, `RMSE ${r.rmse}`);
   assert.equal(r.fraccionEnfocada, 1);
   assert.ok(r.enfoque.every(v => v === 1));
   // Balance del día: absorbida = pérdidas + fluido + calor acumulado. El primer metro no aporta (el
@@ -74,16 +74,23 @@ test('la inclinación de cada fila refleja el sol en el tubo', () => {
     assert.equal(o.solAlNorte, false);
     XE.forEach((_, j) => assert.ok(desvio(o, j) < 1e-9, `ts ${ts}, fila ${j + 1}`));
   }
-  // Primera hora de datos: el sol está al norte del eje y el modelo original apunta mal las filas 1-6.
-  const original = calcularOptica(8.6, ang, crearParametros());
-  const corregido = calcularOptica(8.6, ang, crearParametros({ corregirGamma: true }));
-  assert.ok(original.solAlNorte && desvio(original, 0) > 1);
-  XE.forEach((_, j) => assert.ok(desvio(corregido, j) < 1e-9, `corregido, fila ${j + 1}`));
+  // Primera hora de datos: el sol está al norte del eje y la óptica legacy apunta mal las filas 1 a 6.
+  const legacy = calcularOptica(8.6, ang, crearParametros({ opticaLegacy: true }));
+  assert.ok(legacy.solAlNorte && desvio(legacy, 0) > 1);
+  for (const ts of [6, 8.6, 9.3, 18]) {
+    const o = calcularOptica(ts, ang, crearParametros());
+    assert.ok(o.solAlNorte);
+    XE.forEach((_, j) => assert.ok(desvio(o, j) < 1e-9, `ts ${ts}, fila ${j + 1}`));
+  }
 });
 
-test('la corrección de gamma no cambia nada con el sol al sur del eje', () => {
-  const ang = anguloDiario(2009, 6, 29);
-  for (let ts = 9.55; ts < 15.6; ts += 0.25)
-    assert.ok(Math.abs(calcularOptica(ts, ang, crearParametros()).factor
-      - calcularOptica(ts, ang, crearParametros({ corregirGamma: true })).factor) < 1e-12);
+test('la corrección solo actúa con el sol al norte del eje, y sin saltos', () => {
+  const ang = anguloDiario(2009, 6, 29), legacy = crearParametros({ opticaLegacy: true }), p = crearParametros();
+  let previo = null;
+  for (let ts = 8.5; ts < 15.6; ts += 1 / 360) {
+    const o = calcularOptica(ts, ang, p);
+    if (!o.solAlNorte) assert.deepEqual(o, calcularOptica(ts, ang, legacy));
+    if (previo !== null) assert.ok(Math.abs(o.factor - previo) < 0.005, `salto en ${ts}`);
+    previo = o.factor;
+  }
 });

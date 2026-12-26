@@ -12,6 +12,10 @@ public class Simulacion : MonoBehaviour
     [Tooltip("Fichero de salida con la temperatura del fluido a la salida del captador en cada paso")]
     string outputFileName = "Prueba1.txt";
 
+    [SerializeField]
+    [Tooltip("Usa la óptica del modelo original de MATLAB, sin la corrección para el sol al norte del eje")]
+    bool opticaLegacy = false;
+
 
     // Temperatura de salida del captador a partir de la cual se desenfoca (Porcentajetubo = 0).
     const double TemperaturaMaximaSalida = 180;
@@ -39,6 +43,7 @@ public class Simulacion : MonoBehaviour
         try
         {
             // Se pone en marcha el sistema:
+            Fresnel.opticaLegacy = opticaLegacy;
             Fresnel.Setup();
         }
         catch(Exception e)
