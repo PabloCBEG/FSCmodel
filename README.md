@@ -18,6 +18,18 @@ It is driven by measured plant data, and the scene animates the sun and the mirr
 - `Assets/DataFiles/Factorsombra.csv`, `TactualFluido.csv`, `TactualMetal.csv`, `Porcentajetubo.csv`:
   per-step traces from the original MATLAB model, used as the reference.
 
+## 3D viewer (no Unity needed)
+
+`simulador/` runs the same optical and thermal model in the browser and shows it in 3D: sun path, mirror
+rows, reflected rays and the temperature along the loop, for the measured day or with changed inputs.
+
+```
+cd simulador
+node scripts/serve.mjs   # http://localhost:8080/
+```
+
+See [simulador/README.md](simulador/README.md) (in Spanish).
+
 ## Regression test (no Unity needed)
 
 `Tests/ModelRegression` compiles the model scripts against minimal Unity stubs and runs the full
