@@ -1,0 +1,13 @@
+{
+  "name": "fscmodel-simulador",
+  "version": "0.1.0",
+  "description": "Visualizador 3D del captador solar Fresnel: ejecuta en el navegador el modelo óptico y térmico de FSCmodel",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "sync-datos": "node scripts/sync-datos.mjs",
+    "empaquetar": "node scripts/empaquetar.mjs"
+  }
+}

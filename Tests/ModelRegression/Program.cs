@@ -6,6 +6,8 @@
 //   - TactualFluido.csv : temperatura del fluido a la salida del captador (fila 0 = estado inicial)
 //   - TactualMetal.csv  : 254 filas con el vector inicial del metal y después la traza del metal
 //                         a la salida del captador
+// Esa comparación se hace con la óptica legacy (Fresnel.opticaLegacy), que es la de MATLAB. La óptica
+// corregida, que es la que se usa por defecto, se compara con ella y con la salida medida en la planta.
 // También comprueba que la simulación termina limpiamente, que no aparecen NaN y que el resultado
 // no depende de la configuración regional del sistema.
 //
@@ -30,7 +32,7 @@ public static class Program
         string tmp = Path.Combine(Path.GetTempPath(), "fscmodel-regression");
         Directory.CreateDirectory(tmp);
 
-        var r = Ejecutar(assets, Path.Combine(tmp, "salida.txt"), CultureInfo.InvariantCulture);
+        var r = Ejecutar(assets, Path.Combine(tmp, "salida.txt"), CultureInfo.InvariantCulture, true);
         Console.WriteLine($"Simulación: {r.Pasos} pasos en {r.Ms:F0} ms ({1000 * r.Ms / r.Pasos:F2} µs/paso), " +
                           $"{r.BytesPorPaso:F0} B reservados por paso, Ntotal = {Fresnel.Ntotal}");
 
@@ -60,9 +62,11 @@ public static class Program
                   em.rmse < 0.05 && em.max < 0.2, "");
 
         // Con una configuración regional que usa coma decimal el resultado debe ser idéntico.
-        var es = Ejecutar(assets, Path.Combine(tmp, "salida-es.txt"), new CultureInfo("es-ES"));
+        var es = Ejecutar(assets, Path.Combine(tmp, "salida-es.txt"), new CultureInfo("es-ES"), true);
         Comprobar("Resultado independiente de la configuración regional (es-ES)",
                   File.ReadAllBytes(Path.Combine(tmp, "salida.txt")).SequenceEqual(File.ReadAllBytes(Path.Combine(tmp, "salida-es.txt"))), "");
+
+        ComprobarOpticaCorregida(r, Ejecutar(assets, Path.Combine(tmp, "salida-corregida.txt"), CultureInfo.InvariantCulture, false));
 
         // La API que devuelve una matriz nueva debe dar lo mismo que la versión en el sitio.
         ComprobarApiMatriz();
@@ -77,7 +81,7 @@ public static class Program
         public double[] Salida; public List<double> FactorSombra = new List<double>(); public List<double> MetalSalida = new List<double>();
     }
 
-    static Resultado Ejecutar(string assets, string ficheroSalida, CultureInfo cultura)
+    static Resultado Ejecutar(string assets, string ficheroSalida, CultureInfo cultura, bool legacy)
     {
         var culturaPrevia = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = cultura;
@@ -88,6 +92,7 @@ public static class Program
             var flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
             var sim = new Simulacion();
             typeof(Simulacion).GetField("outputFileName", flags).SetValue(sim, ficheroSalida);
+            typeof(Simulacion).GetField("opticaLegacy", flags).SetValue(sim, legacy);
             var awake = typeof(Simulacion).GetMethod("Awake", flags);
             var paso = (Action)Delegate.CreateDelegate(typeof(Action), sim, typeof(Simulacion).GetMethod("FixedUpdate", flags));
             var campoFs = typeof(Simulacion).GetField("FactorSombraSimulacion", flags);
@@ -111,6 +116,24 @@ public static class Program
             return r;
         }
         finally { CultureInfo.CurrentCulture = culturaPrevia; }
+    }
+
+    static void ComprobarOpticaCorregida(Resultado legacy, Resultado corregida)
+    {
+        // La corrección solo puede actuar mientras el sol está al norte del eje (principio de los datos).
+        var a = legacy.FactorSombra; var b = corregida.FactorSombra;
+        int cruce = 0;
+        for (int i = 0; i < a.Count; i++) if (a[i] != b[i]) cruce = i + 1;
+        Comprobar("La óptica corregida solo cambia con el sol al norte del eje (11:00 a 11:53)",
+                  cruce > 0 && cruce <= 53 * 240, $"último paso distinto: {cruce}");
+
+        double salto = 0;
+        for (int i = 1; i < b.Count; i++) salto = Math.Max(salto, Math.Abs(b[i] - b[i - 1]));
+        Comprobar("El factor de sombra corregido no da saltos", salto < 0.005, $"salto máx {salto:F4}");
+
+        double[] medida = Fresnel.Tsalida1;
+        double antes = Errores(legacy.Salida, medida).rmse, ahora = Errores(corregida.Salida, medida).rmse;
+        Comprobar("La óptica corregida se ajusta mejor a la salida medida", ahora < antes, $"RMSE {antes:F3} -> {ahora:F3} ºC");
     }
 
     static void ComprobarApiMatriz()

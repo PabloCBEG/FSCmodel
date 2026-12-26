@@ -39,6 +39,11 @@ public static class Fresnel
     // proyecto (antes era una ruta absoluta de Windows que apuntaba a otro proyecto).
     public static string rutaDatosMedidos = null;
 
+    // Legacy: si es true, la óptica se calcula como en el modelo original de MATLAB, que falla cuando
+    // el sol está al norte del eje del captador (ver CalculoVectorPosicion2DEspejos). Se conserva para
+    // poder comparar con las trazas de MATLAB (Factorsombra.csv, TactualFluido.csv, TactualMetal.csv).
+    public static bool opticaLegacy = false;
+
     public static void Setup()
     {
         //  Primero inicializamos los datos del sistema del captador.
